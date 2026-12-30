@@ -12,7 +12,6 @@
 //! matrix; cells missing from the metadata get an empty string.
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::BufRead;
 use std::path::Path;
 
 use tracing::{info, warn};
@@ -93,9 +92,7 @@ impl CellMetadata {
 
 /// Reads a `metadata.tsv[.gz]` table and aligns it to `cell_names`.
 pub fn read_metadata_tsv(path: &Path, cell_names: &[String]) -> Result<CellMetadata, InputError> {
-    let reader = kira_scio::open_maybe_gz_existing(path)
-        .map_err(|e| InputError::UnsupportedInput(e.message))?;
-    let mut lines = reader.lines();
+    let mut lines = crate::io::auxiliary::lines(path)?;
     let header = match lines.next() {
         Some(h) => h.map_err(|e| InputError::io(path, e))?,
         None => {

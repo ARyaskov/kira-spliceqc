@@ -37,3 +37,16 @@ lamanno` / `nac`) produces L1 as `spliced.mtx` / `unspliced.mtx`.
 Cells below `--min-counts` (500) or `--min-genes` (200) are flagged
 `LOW_DEPTH`; doublets are flagged `DOUBLET`. Both keep their raw metrics, get
 no deviations or flags, and are excluded from every reference norm.
+
+## Count and axis checks
+
+The expression and layer readers require unsigned counts that fit in 32 bits.
+Use integer tokens in Matrix Market files. Fractional or out-of-range counts
+are rejected. The reader keeps versioned gene IDs and uses the annotations
+of the selected matrix prefix. Select the RNA modality before processing a
+mixed assay.
+
+AnnData layers must match the ordered gene IDs and barcodes of the expression
+matrix. Separate Matrix Market layers with gene labels must match the gene
+IDs in order. Layer barcodes can be reordered or cover a subset of cells.
+Without labels, layer order is assumed to follow the main matrix.

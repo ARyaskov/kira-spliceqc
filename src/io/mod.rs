@@ -19,50 +19,48 @@ pub mod junctions;
 pub mod layers;
 pub mod mtx;
 
-/// Shared CSC → triplets loader for stage 1 ingestion.
-///
-/// Validates that values are non-negative integers (with a permissive tolerance
-/// for rounding artifacts from upstream normalization tools) and that no count
-/// overflows u32.
-pub(crate) fn read_via_scio(path: &Path, format: DetectedFormat) -> Result<RawMatrix, InputError> {
-    const FRAC_TOL: f32 = 1e-4;
-    const U32_MAX_F32: f32 = u32::MAX as f32;
+pub(crate) mod auxiliary;
 
-    let reader = Reader::with_options(
+/// Read exact, unsigned counts without a floating-point intermediate.
+pub(crate) fn read_via_scio(path: &Path, format: DetectedFormat) -> Result<RawMatrix, InputError> {
+    let canonical = Reader::with_options(
         path,
         ReaderOptions {
             force_format: Some(format),
-            strict: true,
+            ..ReaderOptions::default()
         },
-    );
-    let canonical = reader
-        .read_all()
-        .map_err(|e| InputError::UnsupportedInput(e.message))?;
-
-    let nnz = canonical.matrix.values.len();
-    let mut triplets = Vec::with_capacity(nnz);
-    let row_idx = canonical.matrix.row_idx.as_slice();
-    let values = canonical.matrix.values.as_slice();
-    for (col, window) in canonical.matrix.col_ptr.windows(2).enumerate() {
-        let s = window[0] as usize;
-        let e = window[1] as usize;
-        for idx in s..e {
-            let row = row_idx[idx];
-            let value = values[idx];
-            if !value.is_finite() || value < 0.0 || value > U32_MAX_F32 {
-                return Err(InputError::InvalidSparseMatrix);
-            }
-            if value.fract().abs() > FRAC_TOL {
-                return Err(InputError::InvalidSparseMatrix);
-            }
-            triplets.push((row, col as u32, value as u32));
-        }
+    )
+    .read_typed::<u32>()
+    .map_err(|e| InputError::UnsupportedInput(e.message))?;
+    if canonical
+        .metadata
+        .feature_types
+        .as_ref()
+        .is_some_and(|types| {
+            types
+                .iter()
+                .any(|kind| !kind.eq_ignore_ascii_case("Gene Expression"))
+        })
+    {
+        return Err(InputError::UnsupportedInput(
+            "select Gene Expression features before splicing QC".into(),
+        ));
     }
-
     Ok(RawMatrix {
         genes: canonical.metadata.gene_symbols,
         gene_ids: canonical.metadata.gene_ids,
         cells: canonical.metadata.barcodes,
-        triplets,
+        triplets: triplets(&canonical.matrix)?,
     })
+}
+
+fn triplets(matrix: &kira_scio::SoaCscMatrix<u32>) -> Result<Vec<(u32, u32, u32)>, InputError> {
+    let mut entries = Vec::with_capacity(matrix.values().len());
+    for (cell, window) in matrix.col_ptr().windows(2).enumerate() {
+        let cell = u32::try_from(cell).map_err(|_| InputError::CellIndexOverflow)?;
+        for i in window[0] as usize..window[1] as usize {
+            entries.push((matrix.row_idx()[i], cell, matrix.values()[i]));
+        }
+    }
+    Ok(entries)
 }

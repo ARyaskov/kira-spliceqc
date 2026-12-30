@@ -156,3 +156,50 @@ fn h5ad_smoke() {
     assert_eq!(matrix.n_cells(), 2);
     assert_eq!(matrix.count(0, 0), 2);
 }
+
+#[test]
+fn prefixed_mex_keeps_exact_u32_counts_and_rejects_lossy_values() {
+    let input = tempdir().unwrap();
+    let root = input.path();
+    let matrix = root.join("sample.matrix.mtx");
+    fs::write(
+        root.join("sample.features.tsv"),
+        "ENSG1.4\tGene\tGene Expression\n",
+    )
+    .unwrap();
+    fs::write(root.join("sample.barcodes.tsv"), "c1\nc2\n").unwrap();
+    let write_matrix = |count: &str| {
+        fs::write(&matrix, format!(
+        "%%MatrixMarket matrix coordinate integer general\n1 2 2\n1 1 16777217\n1 2 {count}\n"
+    )).unwrap()
+    };
+    write_matrix("4294967295");
+    let descriptor = run_stage0(root, RunMode::Standalone, None).unwrap();
+    let output = tempdir().unwrap();
+    let data = run_stage1(&descriptor, output.path()).unwrap();
+    assert_eq!(data.gene_id(0), "ENSG1.4");
+    assert_eq!(data.count(0, 0), 16_777_217);
+    assert_eq!(data.count(0, 1), u32::MAX);
+    for invalid in ["1.00001", "4294967296", "-1"] {
+        write_matrix(invalid);
+        let output = tempdir().unwrap();
+        assert!(run_stage1(&descriptor, output.path()).is_err(), "{invalid}");
+        assert!(!output.path().join("expr.bin").exists());
+    }
+}
+
+#[test]
+fn mixed_modalities_are_rejected_before_qc() {
+    let root = tempdir().unwrap();
+    write_tenx(root.path());
+    fs::write(
+        root.path().join("features.tsv"),
+        "g1\tGeneB\tGene Expression\ng2\tGeneA\tGene Expression\ng3\tAb\tAntibody Capture\n",
+    )
+    .unwrap();
+    let descriptor = run_stage0(root.path(), RunMode::Standalone, None).unwrap();
+    let output = tempdir().unwrap();
+    let error = run_stage1(&descriptor, output.path()).unwrap_err();
+    assert!(error.to_string().contains("Gene Expression"), "{error}");
+    assert!(!output.path().join("expr.bin").exists());
+}

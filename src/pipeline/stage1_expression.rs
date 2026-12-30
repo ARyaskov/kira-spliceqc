@@ -55,7 +55,15 @@ pub fn run_stage1_full(
             // The shared cache is already in canonical order, so layers found
             // next to it are matched by barcode against that order.
             let genes: Vec<String> = (0..matrix.n_genes())
-                .map(|g| matrix.gene_symbol(g).to_string())
+                .map(|g| {
+                    let id = matrix.gene_id(g);
+                    if id.is_empty() {
+                        matrix.gene_symbol(g)
+                    } else {
+                        id
+                    }
+                    .to_string()
+                })
                 .collect();
             let cells: Vec<String> = (0..matrix.n_cells())
                 .map(|c| matrix.cell_name(c).to_string())
@@ -98,7 +106,7 @@ pub fn run_stage1_full(
     // Layers are read in the raw index space and reindexed with the same maps
     // as the main matrix below.
     let raw_layers = match &input.layers {
-        Some(location) => Some(read_layers(location, &raw.genes, &raw.cells)?),
+        Some(location) => Some(read_layers(location, &raw.gene_ids, &raw.cells)?),
         None => None,
     };
     let raw_junctions = match &input.junctions {

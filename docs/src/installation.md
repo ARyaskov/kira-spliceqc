@@ -36,7 +36,7 @@ from the bioconda package.
 
 ## From source
 
-Rust 1.95 or newer and CMake (HDF5 is built from source once):
+Rust 1.100.1 or newer and CMake (HDF5 is built from source once):
 
 ```bash
 cargo install --locked kira-spliceqc

@@ -291,3 +291,40 @@ fn h5ad_layers_are_read_in_x_order() {
     assert_eq!(layers.unspliced.cell_total(cell("cell1")), 0);
     assert!(layers.source.starts_with("h5ad-layers:"));
 }
+
+#[test]
+fn layers_check_feature_order_and_read_concatenated_gzip_members() {
+    use flate2::{Compression, write::GzEncoder};
+    use std::io::Write;
+    let root = tempdir().unwrap();
+    let input = root.path().join("data");
+    let layers = root.path().join("layers");
+    write_main(&input);
+    fs::create_dir(&layers).unwrap();
+    let mut bytes = Vec::new();
+    for chunk in [
+        "%%MatrixMarket matrix coordinate integer general\n3 3 1\n",
+        "1 1 16777217\n",
+    ] {
+        let mut encoder = GzEncoder::new(&mut bytes, Compression::fast());
+        encoder.write_all(chunk.as_bytes()).unwrap();
+        encoder.finish().unwrap();
+    }
+    fs::write(layers.join("spliced.mtx.gz"), bytes).unwrap();
+    write_layer(&layers.join("unspliced.mtx"), "3 3 1\n1 1 5\n");
+    fs::write(
+        layers.join("features.tsv"),
+        "g2\tGeneA\ng1\tGeneB\ng3\tGeneC\n",
+    )
+    .unwrap();
+    let descriptor =
+        run_stage0_with_layers(&input, RunMode::Standalone, None, Some(&layers)).unwrap();
+    let out = tempdir().unwrap();
+    let err = run_stage1_full(&descriptor, out.path(), None).unwrap_err();
+    assert!(err.to_string().contains("feature IDs"), "{err}");
+    fs::copy(input.join("features.tsv"), layers.join("features.tsv")).unwrap();
+    let result = run_stage1_full(&descriptor, out.path(), None).unwrap();
+    assert_eq!(result.layers.unwrap().spliced.count(1, 1), 16_777_217);
+    write_layer(&layers.join("unspliced.mtx"), "3 3 1\n1 1 1.00001\n");
+    assert!(run_stage1_full(&descriptor, tempdir().unwrap().path(), None).is_err());
+}

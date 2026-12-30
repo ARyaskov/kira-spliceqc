@@ -9,7 +9,7 @@ wrapper returning `AnnData` (`packaging/`, `python/`).
 
 ## Build requirements
 
-- Rust >= 1.95
+- Rust >= 1.100.1
 
 ## Install
 

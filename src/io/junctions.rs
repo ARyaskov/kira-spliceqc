@@ -12,7 +12,6 @@
 //! carries `barcodes.tsv`, positionally otherwise.
 
 use std::collections::HashMap;
-use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
 use tracing::{info, warn};
@@ -114,8 +113,8 @@ pub fn detect_junctions(
 
 fn is_junction_dir(dir: &Path) -> bool {
     dir.is_dir()
-        && kira_scio::exists_plain_or_gz(&dir.join("matrix.mtx"))
-        && kira_scio::exists_plain_or_gz(&dir.join("features.tsv"))
+        && kira_scio::cache_paths::exists_plain_or_gz(&dir.join("matrix.mtx"))
+        && kira_scio::cache_paths::exists_plain_or_gz(&dir.join("features.tsv"))
 }
 
 fn resolve(dir: &Path, base: &str) -> Option<PathBuf> {
@@ -123,7 +122,7 @@ fn resolve(dir: &Path, base: &str) -> Option<PathBuf> {
     if plain.is_file() {
         return Some(plain);
     }
-    let gz = kira_scio::gz_path(&plain);
+    let gz = kira_scio::cache_paths::gz_path(&plain);
     if gz.is_file() { Some(gz) } else { None }
 }
 
@@ -211,10 +210,8 @@ pub fn read_junctions(
 }
 
 fn read_first_column(path: &Path) -> Result<Vec<String>, InputError> {
-    let reader = kira_scio::open_maybe_gz_existing(path)
-        .map_err(|e| InputError::UnsupportedInput(e.message))?;
     let mut out = Vec::new();
-    for line in reader.lines() {
+    for line in crate::io::auxiliary::lines(path)? {
         let line = line.map_err(|e| InputError::io(path, e))?;
         let t = line.trim();
         if !t.is_empty() {
@@ -225,10 +222,8 @@ fn read_first_column(path: &Path) -> Result<Vec<String>, InputError> {
 }
 
 fn parse_features(path: &Path) -> Result<Vec<Junction>, InputError> {
-    let reader = kira_scio::open_maybe_gz_existing(path)
-        .map_err(|e| InputError::UnsupportedInput(e.message))?;
     let mut out = Vec::new();
-    for (line_no, line) in reader.lines().enumerate() {
+    for (line_no, line) in crate::io::auxiliary::lines(path)?.enumerate() {
         let line = line.map_err(|e| InputError::io(path, e))?;
         let t = line.trim();
         if t.is_empty() || t.starts_with('#') {

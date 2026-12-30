@@ -12,8 +12,7 @@
 //! Layers are returned as triplets in the main matrix's *original* gene and
 //! cell index space; stage 1 reindexes them together with the main matrix.
 
-use std::collections::HashMap;
-use std::io::BufRead;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use tracing::{info, warn};
@@ -90,8 +89,8 @@ pub fn detect_mtx_layers(input_dir: &Path, override_path: Option<&Path>) -> Opti
 
 fn has_layer_files(dir: &Path) -> bool {
     dir.is_dir()
-        && kira_scio::exists_plain_or_gz(&dir.join(SPLICED))
-        && kira_scio::exists_plain_or_gz(&dir.join(UNSPLICED))
+        && kira_scio::cache_paths::exists_plain_or_gz(&dir.join(SPLICED))
+        && kira_scio::cache_paths::exists_plain_or_gz(&dir.join(UNSPLICED))
 }
 
 fn resolve(dir: &Path, base: &str) -> Option<PathBuf> {
@@ -99,11 +98,11 @@ fn resolve(dir: &Path, base: &str) -> Option<PathBuf> {
     if plain.is_file() {
         return Some(plain);
     }
-    let gz = kira_scio::gz_path(&plain);
+    let gz = kira_scio::cache_paths::gz_path(&plain);
     if gz.is_file() { Some(gz) } else { None }
 }
 
-/// Reads the layers of `location` for a main matrix with `genes` x `barcodes`
+/// Reads layers using the ordered feature IDs and barcodes of the main matrix
 /// (in the main matrix's original order).
 pub fn read_layers(
     location: &LayerLocation,
@@ -112,7 +111,7 @@ pub fn read_layers(
 ) -> Result<RawLayers, InputError> {
     match location {
         LayerLocation::MtxDir(dir) => read_mtx_dir(dir, genes, barcodes),
-        LayerLocation::H5ad(path) => read_h5ad_layers(path, genes.len(), barcodes.len()),
+        LayerLocation::H5ad(path) => read_h5ad_layers(path, genes, barcodes),
     }
 }
 
@@ -131,10 +130,26 @@ fn read_mtx_dir(
         .ok_or_else(|| InputError::MissingFile(dir.join(UNSPLICED).display().to_string()))?;
     let ambiguous_path = resolve(dir, AMBIGUOUS);
 
+    // Unlabelled STARsolo layers retain the documented positional convention.
+    if let Some(labels) = resolve(dir, "features.tsv").or_else(|| resolve(dir, "genes.tsv"))
+        && read_lines(&labels)? != genes
+    {
+        return Err(InputError::LayerMismatch(format!(
+            "{}: feature IDs or their order differ from the main matrix",
+            labels.display()
+        )));
+    }
+
     // Cell mapping: by barcode when the layer directory carries its own
     // barcodes, positional otherwise.
     let layer_barcodes = match resolve(dir, "barcodes.tsv") {
-        Some(p) => Some(read_lines(&p)?),
+        Some(p) => {
+            let cells = read_lines(&p)?;
+            if cells.iter().collect::<HashSet<_>>().len() != cells.len() {
+                return Err(InputError::LayerMismatch("duplicate layer barcode".into()));
+            }
+            Some(cells)
+        }
         None => None,
     };
     let (cell_map, cells_without_layers) = match layer_barcodes {
@@ -217,10 +232,8 @@ fn read_mtx_dir(
 }
 
 fn read_lines(path: &Path) -> Result<Vec<String>, InputError> {
-    let reader = kira_scio::open_maybe_gz_existing(path)
-        .map_err(|e| InputError::UnsupportedInput(e.message))?;
     let mut out = Vec::new();
-    for line in reader.lines() {
+    for line in crate::io::auxiliary::lines(path)? {
         let line = line.map_err(|e| InputError::io(path, e))?;
         let t = line.trim();
         if !t.is_empty() {
@@ -232,18 +245,14 @@ fn read_lines(path: &Path) -> Result<Vec<String>, InputError> {
 }
 
 /// Parses a coordinate MatrixMarket file into `(n_rows, n_cols, (row, col, count))`
-/// with 0-based indices. Values must be non-negative integers (a tolerance of
-/// 1e-4 absorbs float round-trips).
+/// with 0-based indices. Count tokens must be unsigned integers.
 /// `(n_rows, n_cols, (row, col, count) triplets)` of a parsed MatrixMarket file.
 type ParsedCounts = (usize, usize, Vec<(u32, u32, u32)>);
 
 pub(crate) fn parse_mtx_counts(path: &Path) -> Result<ParsedCounts, InputError> {
-    const FRAC_TOL: f64 = 1e-4;
-    let reader = kira_scio::open_maybe_gz_existing(path)
-        .map_err(|e| InputError::UnsupportedInput(e.message))?;
     let mut header: Option<(usize, usize)> = None;
     let mut triplets = Vec::new();
-    for line in reader.lines() {
+    for line in crate::io::auxiliary::lines(path)? {
         let line = line.map_err(|e| InputError::io(path, e))?;
         let t = line.trim();
         if t.is_empty() || t.starts_with('%') {
@@ -262,17 +271,16 @@ pub(crate) fn parse_mtx_counts(path: &Path) -> Result<ParsedCounts, InputError> 
         let (rows, cols) = header.unwrap();
         let row = parts.next().and_then(|s| s.parse::<usize>().ok());
         let col = parts.next().and_then(|s| s.parse::<usize>().ok());
-        let val = parts.next().and_then(|s| s.parse::<f64>().ok());
-        let (Some(row), Some(col), Some(val)) = (row, col, val) else {
+        let val = parts.next().and_then(|s| s.parse::<u32>().ok());
+        let (Some(row), Some(col), Some(k)) = (row, col, val) else {
             return Err(InputError::InvalidMatrixMarket);
         };
         if row == 0 || col == 0 || row > rows || col > cols {
             return Err(InputError::InvalidSparseMatrix);
         }
-        if !val.is_finite() || val < 0.0 || val > u32::MAX as f64 || val.fract().abs() > FRAC_TOL {
+        if parts.next().is_some() || row > u32::MAX as usize || col > u32::MAX as usize {
             return Err(InputError::InvalidSparseMatrix);
         }
-        let k = val.round() as u32;
         if k > 0 {
             triplets.push(((row - 1) as u32, (col - 1) as u32, k));
         }
@@ -288,125 +296,44 @@ pub(crate) fn parse_mtx_counts(path: &Path) -> Result<ParsedCounts, InputError> 
 /// True when the file carries both `layers/spliced` and `layers/unspliced`.
 pub fn h5ad_has_layers(path: &Path) -> bool {
     hdf5::File::open(path)
-        .map(|f| f.group("layers/spliced").is_ok() && f.group("layers/unspliced").is_ok())
+        .map(|f| f.link_exists("layers/spliced") && f.link_exists("layers/unspliced"))
         .unwrap_or(false)
 }
 
-fn read_h5ad_layers(path: &Path, n_genes: usize, n_cells: usize) -> Result<RawLayers, InputError> {
+fn read_h5ad_layers(
+    path: &Path,
+    genes: &[String],
+    barcodes: &[String],
+) -> Result<RawLayers, InputError> {
+    use kira_scio::{H5adSource, Reader};
+
     let file = hdf5::File::open(path).map_err(|e| InputError::UnsupportedInput(e.to_string()))?;
-    let spliced = read_h5ad_sparse_layer(&file, "layers/spliced", n_genes, n_cells)?;
-    let unspliced = read_h5ad_sparse_layer(&file, "layers/unspliced", n_genes, n_cells)?;
-    let ambiguous = if file.group("layers/ambiguous").is_ok() {
-        Some(read_h5ad_sparse_layer(
-            &file,
-            "layers/ambiguous",
-            n_genes,
-            n_cells,
-        )?)
-    } else {
-        None
-    };
-    info!(
-        path = %path.display(),
-        spliced_nnz = spliced.triplets.len(),
-        unspliced_nnz = unspliced.triplets.len(),
-        ambiguous = ambiguous.is_some(),
-        "spliced/unspliced layers loaded"
-    );
+    let mut sources = vec![
+        H5adSource::Layer("spliced".into()),
+        H5adSource::Layer("unspliced".into()),
+    ];
+    if file.link_exists("layers/ambiguous") {
+        sources.push(H5adSource::Layer("ambiguous".into()));
+    }
+    let data = Reader::new(path)
+        .read_layers::<u32>(&sources)
+        .map_err(|e| InputError::UnsupportedInput(e.message))?;
+    let mut layers = data.into_iter().map(|data| {
+        if data.metadata.gene_ids != genes || data.metadata.barcodes != barcodes {
+            return Err(InputError::LayerMismatch(
+                "AnnData feature IDs or barcodes differ from the main matrix".into(),
+            ));
+        }
+        Ok(RawLayer {
+            triplets: super::triplets(&data.matrix)?,
+        })
+    });
+    let missing = || InputError::LayerMismatch("missing AnnData count layer".into());
     Ok(RawLayers {
-        spliced,
-        unspliced,
-        ambiguous,
+        spliced: layers.next().ok_or_else(missing)??,
+        unspliced: layers.next().ok_or_else(missing)??,
+        ambiguous: layers.next().transpose()?,
         source: format!("h5ad-layers:{}", path.display()),
         cells_without_layers: 0,
     })
-}
-
-fn read_h5ad_sparse_layer(
-    file: &hdf5::File,
-    group_path: &str,
-    n_genes: usize,
-    n_cells: usize,
-) -> Result<RawLayer, InputError> {
-    const FRAC_TOL: f32 = 1e-4;
-    let group = file
-        .group(group_path)
-        .map_err(|_| InputError::MissingDataset(group_path.to_string()))?;
-    let encoding =
-        read_attr_string(&group, "encoding-type").unwrap_or_else(|| "csr_matrix".to_string());
-    let indptr = read_i64_dataset(&group, "indptr")?;
-    let indices = read_i64_dataset(&group, "indices")?;
-    let data: Vec<f32> = group
-        .dataset("data")
-        .and_then(|d| d.read_raw::<f32>())
-        .map_err(|e| InputError::UnsupportedInput(format!("{group_path}/data: {e}")))?;
-    if indices.len() != data.len() {
-        return Err(InputError::LayerMismatch(format!(
-            "{group_path}: indices/data length mismatch"
-        )));
-    }
-
-    // AnnData: CSR = rows are cells; CSC = columns are cells.
-    let (n_major, major_is_cell) = match encoding.as_str() {
-        "csr_matrix" => (n_cells, true),
-        "csc_matrix" => (n_genes, false),
-        other => {
-            return Err(InputError::UnsupportedInput(format!(
-                "{group_path}: unsupported encoding {other}"
-            )));
-        }
-    };
-    if indptr.len() != n_major + 1 {
-        return Err(InputError::LayerMismatch(format!(
-            "{group_path}: indptr length {} does not match the main matrix",
-            indptr.len()
-        )));
-    }
-
-    let mut triplets = Vec::with_capacity(data.len());
-    for major in 0..n_major {
-        let s = indptr[major] as usize;
-        let e = indptr[major + 1] as usize;
-        for idx in s..e {
-            let minor = indices[idx] as usize;
-            let v = data[idx];
-            if !v.is_finite() || v < 0.0 || v.fract().abs() > FRAC_TOL {
-                return Err(InputError::InvalidSparseMatrix);
-            }
-            let (gene, cell) = if major_is_cell {
-                (minor, major)
-            } else {
-                (major, minor)
-            };
-            if gene >= n_genes || cell >= n_cells {
-                return Err(InputError::LayerMismatch(format!(
-                    "{group_path}: index out of range for the main matrix"
-                )));
-            }
-            let k = v.round() as u32;
-            if k > 0 {
-                triplets.push((gene as u32, cell as u32, k));
-            }
-        }
-    }
-    Ok(RawLayer { triplets })
-}
-
-fn read_i64_dataset(group: &hdf5::Group, name: &str) -> Result<Vec<i64>, InputError> {
-    let ds = group
-        .dataset(name)
-        .map_err(|_| InputError::MissingDataset(name.to_string()))?;
-    ds.read_raw::<i64>()
-        .or_else(|_| {
-            ds.read_raw::<i32>()
-                .map(|v| v.into_iter().map(i64::from).collect())
-        })
-        .map_err(|e| InputError::UnsupportedInput(format!("{name}: {e}")))
-}
-
-fn read_attr_string(group: &hdf5::Group, name: &str) -> Option<String> {
-    use hdf5::types::VarLenUnicode;
-    let attr = group.attr(name).ok()?;
-    let value: VarLenUnicode = attr.read_scalar().ok()?;
-    Some(value.to_string())
 }

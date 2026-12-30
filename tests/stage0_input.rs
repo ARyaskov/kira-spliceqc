@@ -169,7 +169,7 @@ fn valid_h5ad_csr() {
     match descriptor.kind {
         InputKind::H5AD(h5ad) => {
             assert!(h5ad.x_is_csr);
-            assert_eq!(h5ad.gene_symbol_source, GeneSymbolSource::VarNamesFallback);
+            assert_eq!(h5ad.gene_symbol_source, GeneSymbolSource::VarGeneSymbols);
         }
         _ => panic!("expected H5AD input"),
     }
@@ -198,4 +198,25 @@ fn deterministic_detection() {
     let second = run_stage0(temp.path(), RunMode::Standalone, None).unwrap();
 
     assert_eq!(first, second);
+}
+
+#[test]
+fn csc_input_is_not_reported_as_csr() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("counts.h5ad");
+    write_h5ad_csr(&path, 2, 2);
+    let file = hdf5::File::open_rw(&path).unwrap();
+    let encoding = "csc_matrix".parse::<VarLenUnicode>().unwrap();
+    file.group("X")
+        .unwrap()
+        .attr("encoding-type")
+        .unwrap()
+        .write_scalar(&encoding)
+        .unwrap();
+    drop(file);
+    let descriptor = run_stage0(&path, RunMode::Standalone, None).unwrap();
+    let InputKind::H5AD(input) = descriptor.kind else {
+        panic!("expected H5AD")
+    };
+    assert!(!input.x_is_csr);
 }
