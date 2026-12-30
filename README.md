@@ -113,6 +113,12 @@ kira-spliceqc run --input ./sample --out ./out/sample --reference ./ref.json
 
 ## Pipeline cache lookup
 
+Shared caches must use the KORG v1 layout written by `kira-shared-sc-cache`
+0.3.0. Rebuild older caches even when the version field says v1. Every row
+must have an explicit `Gene Expression` type. Select RNA before caching a
+mixed assay so that library sizes only include RNA counts. The reader uses
+a validated private snapshot and preserves stable feature IDs when present.
+
 In pipeline mode, `kira-spliceqc` resolves shared cache according to [kira-shared-sc-cache/CACHE_FILE.md](https://github.com/ARyaskov/kira-shared-sc-cache/blob/main/CACHE_FILE.md):
 
 - no prefix: `kira-organelle.bin`

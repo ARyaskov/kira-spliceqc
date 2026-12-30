@@ -1,7 +1,7 @@
 use std::fs::File;
 use std::path::Path;
 
-use kira_shared_sc_cache::{SharedCacheMmap, mmap_shared_cache};
+use kira_shared_sc_cache::{SharedCacheMmap, read_shared_cache_snapshot};
 use memmap2::Mmap;
 
 use crate::expression::ExpressionMatrix;
@@ -18,15 +18,14 @@ struct ExprBinBackend {
     row_nnz: Vec<u32>,
 }
 
-/// CSC layout — borrows the validated `kira-organelle.bin` shared cache,
-/// zero-copy slices for `col_ptr`/`row_idx`/`values_u32`.
+/// Validated private KORG snapshot. CSC access borrows the snapshot buffers.
 struct SharedCacheBackend {
     cache: SharedCacheMmap,
 }
 
 enum Backend {
     ExprBin(ExprBinBackend),
-    SharedCache(SharedCacheBackend),
+    SharedCache(Box<SharedCacheBackend>),
 }
 
 pub struct MmapExpressionMatrix {
@@ -118,29 +117,29 @@ impl MmapExpressionMatrix {
     }
 
     pub fn open_shared_cache(path: &Path) -> Result<Self, InputError> {
-        let cache =
-            mmap_shared_cache(path).map_err(|e| InputError::InvalidSharedCache(e.to_string()))?;
+        let cache = read_shared_cache_snapshot(path)
+            .map_err(|e| InputError::InvalidSharedCache(e.to_string()))?;
 
-        let n_genes = cache.n_genes;
-        let n_cells = cache.n_cells;
-        let gene_symbols = cache.genes.clone();
-        // The shared cache carries symbols only.
-        let gene_ids = vec![String::new(); n_genes];
-        let cell_names = cache.barcodes.clone();
-
-        // Compute libsizes once from zero-copy values slice.
-        let col_ptr = cache.col_ptr();
-        let values = cache.values_u32();
-        let mut libsizes = vec![0u64; n_cells];
-        for cell in 0..n_cells {
-            let s = col_ptr[cell] as usize;
-            let e = col_ptr[cell + 1] as usize;
-            let mut sum = 0u64;
-            for &v in &values[s..e] {
-                sum += v as u64;
-            }
-            libsizes[cell] = sum;
+        let types = cache.feature_types().ok_or_else(|| InputError::InvalidSharedCache(
+            "spliceqc requires explicit Gene Expression feature types; rebuild the cache with RNA annotations".into(),
+        ))?;
+        if types.iter().any(|kind| kind != "Gene Expression") {
+            return Err(InputError::InvalidSharedCache(
+                "spliceqc requires Gene Expression features; select the RNA modality before QC"
+                    .into(),
+            ));
         }
+        let n_genes = cache.n_genes();
+        let n_cells = cache.n_cells();
+        let gene_symbols = cache.genes().to_vec();
+        let gene_ids = cache
+            .feature_ids()
+            .map_or_else(|| vec![String::new(); n_genes], |ids| ids.to_vec());
+        let cell_names = cache.barcodes().to_vec();
+        let libsizes = cache
+            .cell_libsize()
+            .ok_or_else(|| InputError::InvalidSharedCache("missing KORG library sizes".into()))?
+            .to_vec();
 
         Ok(Self {
             n_genes,
@@ -150,7 +149,7 @@ impl MmapExpressionMatrix {
             cell_names,
             libsizes,
             cell_nnz: None, // computed O(1) via col_ptr deltas.
-            backend: Backend::SharedCache(SharedCacheBackend { cache }),
+            backend: Backend::SharedCache(Box::new(SharedCacheBackend { cache })),
         })
     }
 }
@@ -178,10 +177,7 @@ impl ExpressionMatrix for MmapExpressionMatrix {
     fn nnz_cell(&self, cell_id: usize) -> u64 {
         match (&self.backend, &self.cell_nnz) {
             (_, Some(v)) => v[cell_id],
-            (Backend::SharedCache(b), None) => {
-                let cp = b.cache.col_ptr();
-                cp[cell_id + 1] - cp[cell_id]
-            }
+            (Backend::SharedCache(b), None) => b.cache.cell_n_detected(cell_id) as u64,
             // Unreachable: SharedCache always has col_ptr; ExprBin always pre-computes cell_nnz.
             _ => 0,
         }

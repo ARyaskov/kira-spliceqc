@@ -32,6 +32,12 @@ Order of resolution:
 
 Shared cache spec: [kira-shared-sc-cache/CACHE_FILE.md](https://github.com/ARyaskov/kira-shared-sc-cache/blob/main/CACHE_FILE.md)
 
+Shared caches must use the KORG v1 layout written by `kira-shared-sc-cache`
+0.3.0. Rebuild older caches even when the version field says v1. Every row
+must have an explicit `Gene Expression` type. Select RNA before caching a
+mixed assay so that library sizes only include RNA counts. The reader uses
+a validated private snapshot and preserves stable feature IDs when present.
+
 ## Spliced/unspliced layers (input level L1)
 
 Stage 0 records a layer source in `InputDescriptor.layers`:
