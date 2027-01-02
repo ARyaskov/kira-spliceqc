@@ -1,23 +1,28 @@
 # kira-spliceqc
 
-Deterministic splicing quality control for single-cell RNA-seq.
+`kira-spliceqc` checks splicing quality in single-cell RNA-seq data. It scores
+expression signatures per cell and uses optional spliced and unspliced counts or
+junction data to flag unusual splicing patterns for review.
+
+## Install
+
+Install from [crates.io](https://crates.io/crates/kira-spliceqc) with Rust 1.95 or newer.
+
+```sh
+cargo install kira-spliceqc --locked
+kira-spliceqc --help
+```
+
+## Build requirements
+
+The crates.io release is 0.6.0. This checkout documents 0.7.0 and
+requires Rust 1.100.1 or newer to build. Check the installed CLI's help
+for available options.
 
 Documentation: <https://aryaskov.github.io/kira-spliceqc/> (metric cards,
 tutorials, interpretation rules; source in `docs/`). Integration:
 MultiQC custom content, an nf-core-style Nextflow module and a Python
 wrapper returning `AnnData` (`packaging/`, `python/`).
-
-## Build requirements
-
-- Rust >= 1.100.1
-
-## Install
-
-Install from crates.io:
-
-```bash
-cargo install kira-spliceqc
-```
 
 Default geneset catalog is embedded at compile time and used automatically when
 `resources/genesets/splicing_genesets.tsv` is unavailable at runtime.
